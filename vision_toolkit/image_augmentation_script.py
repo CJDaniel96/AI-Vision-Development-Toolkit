@@ -53,6 +53,7 @@ import numpy as np
 import albumentations as A
 from tqdm import tqdm
 
+from .augmentation_orientation import add_output_orientation_argument, needs_orientation_rotation
 from .augmentation_profiles import IMAGE_EXTENSIONS as VALID_IMAGE_EXTENSIONS
 from .augmentation_profiles import build_transforms, load_profiles
 
@@ -208,7 +209,7 @@ def build_image_only_pipeline(
 ) -> A.Compose:
     """建立純影像擴增管道，旋轉可由參數額外開啟。"""
     if profile == 'connector' and rotate_limit is not None:
-        raise ValueError('connector profile 不允許旋轉，請移除 --image_only_rotate')
+        raise ValueError('connector profile 不支援隨機旋轉，請移除 --image_only_rotate')
     if profiles is None:
         profiles = load_profiles()['image_only']
     if profile not in profiles:
@@ -311,6 +312,8 @@ def save_image_only_augmentation(
     pipeline: A.Compose,
     output_path: Path,
     attempt_label: str,
+    *,
+    output_orientation: str = 'keep',
 ) -> bool:
     """對單張影像執行純影像擴增並儲存。"""
     image_bgr = cv2.imread(str(img_path))
@@ -326,6 +329,9 @@ def save_image_only_augmentation(
         tqdm.write(f'[錯誤] 處理 {img_path.name} {attempt_label} 時發生例外：{e}')
         return False
 
+    height, width = aug_rgb.shape[:2]
+    if needs_orientation_rotation(width, height, output_orientation):
+        aug_rgb = cv2.rotate(aug_rgb, cv2.ROTATE_90_CLOCKWISE)
     cv2.imwrite(str(output_path), cv2.cvtColor(aug_rgb, cv2.COLOR_RGB2BGR))
     return True
 
@@ -338,6 +344,7 @@ def run_image_only(
     image_only_profile: str = 'default',
     *,
     profiles: dict | None = None,
+    output_orientation: str = 'keep',
 ):
     """產生每張輸入影像所需的擴增版本。"""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -362,6 +369,7 @@ def run_image_only(
                 pipeline,
                 output_dir / out_name,
                 f'第 {i + 1} 次',
+                output_orientation=output_orientation,
             )
 
     print(f'純影像擴增完成！輸出目錄：{output_dir}')
@@ -375,6 +383,7 @@ def run_image_only_total_count(
     image_only_profile: str = 'default',
     *,
     profiles: dict | None = None,
+    output_orientation: str = 'keep',
 ) -> int:
     """輪流取用來源影像，整批產生指定數量的純影像擴增結果。"""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -410,6 +419,7 @@ def run_image_only_total_count(
                 pipeline,
                 output_dir / out_name,
                 f'總數模式第 {output_index} 張',
+                output_orientation=output_orientation,
             )
             if ok:
                 success_count += 1
@@ -434,6 +444,7 @@ def run_image_only_augment_per_folder(
     image_only_profile: str = 'default',
     *,
     profiles: dict | None = None,
+    output_orientation: str = 'keep',
 ):
     """每個第一層子資料夾產生固定數量的擴增影像，輸出不複製原圖。"""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -492,6 +503,7 @@ def run_image_only_augment_per_folder(
                 pipeline,
                 folder_output_dir / out_name,
                 f'擴增第 {i + 1} 張',
+                output_orientation=output_orientation,
             )
             if ok:
                 total_augmented += 1
@@ -515,7 +527,7 @@ def augment_single(image_path: Path, bboxes: list, class_labels: list,
                    ann_format: str, save_func: Callable, ann_ext: str,
                    pipeline_name: str, transforms_list: list,
                    output_images_dir: Path, output_labels_dir: Path,
-                   suffix: str) -> Optional[list]:
+                   suffix: str, *, output_orientation: str = 'keep') -> Optional[list]:
     """
     對單張影像執行一次擴增並儲存結果。
     成功時回傳實際寫出的 class_labels（擴增後可能少於原始標註），失敗回傳 None。
@@ -539,6 +551,16 @@ def augment_single(image_path: Path, bboxes: list, class_labels: list,
 
     aug_image = augmented['image']
     aug_h, aug_w = aug_image.shape[:2]
+    if needs_orientation_rotation(aug_w, aug_h, output_orientation):
+        aug_image = cv2.rotate(aug_image, cv2.ROTATE_90_CLOCKWISE)
+        if ann_format == 'yolo':
+            aug_bboxes = [(1 - cy, cx, h, w) for cx, cy, w, h in aug_bboxes]
+        else:
+            aug_bboxes = [
+                (aug_h - ymax, xmin, aug_h - ymin, xmax)
+                for xmin, ymin, xmax, ymax in aug_bboxes
+            ]
+        aug_h, aug_w = aug_w, aug_h
     new_stem = f'{image_path.stem}_{suffix}'
     new_img_name = f'{new_stem}{image_path.suffix}'
 
@@ -546,6 +568,8 @@ def augment_single(image_path: Path, bboxes: list, class_labels: list,
                 cv2.cvtColor(aug_image, cv2.COLOR_RGB2BGR))
     label_path = output_labels_dir / f'{new_stem}{ann_ext}'
     if ann_format == 'yolo':
+        # Albumentations 可回傳浮點類別，計數須使用與 TXT 相同的整數 ID。
+        aug_labels = [int(label) for label in aug_labels]
         save_func(label_path, aug_bboxes, aug_labels)
     else:
         save_func(label_path, aug_bboxes, aug_labels, filename=new_img_name, width=aug_w, height=aug_h)
@@ -657,6 +681,8 @@ def run_per_class_balance(
     per_class_count: int,
     output_images_dir: Path,
     output_labels_dir: Path,
+    *,
+    output_orientation: str = 'keep',
 ) -> int:
     """
     將每個類別的 bbox instance 數擴增到 per_class_count，並列出結果對照表。
@@ -711,6 +737,7 @@ def run_per_class_balance(
                 image_path, bboxes, class_labels, ann_format,
                 save_func, ann_ext, aug_type, transforms_list,
                 output_images_dir, output_labels_dir, suffix,
+                output_orientation=output_orientation,
             )
 
             if saved_labels is None:
@@ -753,6 +780,7 @@ def run_annotated_augmentation(
     augment_per_class: Optional[int] = None,
     *,
     profiles: dict | None = None,
+    output_orientation: str = 'keep',
 ):
     """標註同步擴增，支援 VOC / YOLO / CVAT 自動偵測"""
     if profiles is None:
@@ -796,6 +824,7 @@ def run_annotated_augmentation(
             per_class_count=augment_per_class,
             output_images_dir=output_images_dir,
             output_labels_dir=output_labels_dir,
+            output_orientation=output_orientation,
         )
         print(f'  影像輸出：{output_images_dir}')
         print(f'  標籤輸出：{output_labels_dir}')
@@ -833,6 +862,7 @@ def run_annotated_augmentation(
                     image_path, bboxes, class_labels, ann_format,
                     save_func, ann_ext, aug_type, transforms_list,
                     output_images_dir, output_labels_dir, suffix,
+                    output_orientation=output_orientation,
                 )
                 if saved_labels is not None:
                     success_count += 1
@@ -877,6 +907,7 @@ def run_annotated_augmentation(
                             image_path, bboxes, class_labels, ann_format,
                             save_func, ann_ext, aug_type, step_transforms,
                             output_images_dir, output_labels_dir, suffix,
+                            output_orientation=output_orientation,
                         )
                         if saved_labels is not None:
                             success_count += 1
@@ -887,6 +918,7 @@ def run_annotated_augmentation(
                             image_path, bboxes, class_labels, ann_format,
                             save_func, ann_ext, aug_type, rotation_transforms,
                             output_images_dir, output_labels_dir, suffix,
+                            output_orientation=output_orientation,
                         )
                         if saved_labels is not None:
                             success_count += 1
@@ -900,6 +932,7 @@ def run_annotated_augmentation(
                         image_path, bboxes, class_labels, ann_format,
                         save_func, ann_ext, aug_type, transforms_list,
                         output_images_dir, output_labels_dir, suffix,
+                        output_orientation=output_orientation,
                     )
                     if saved_labels is not None:
                         success_count += 1
@@ -923,6 +956,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
     parser.add_argument('-o', '--output_dir', type=Path, required=True, help='輸出資料夾')
     parser.add_argument('--seed', type=int, default=42, help='隨機種子（預設 42）')
     parser.add_argument('--config', type=Path, help='新增或覆寫擴增配方的 JSON 檔')
+    add_output_orientation_argument(parser)
     counts = parser.add_mutually_exclusive_group()
     counts.add_argument('-n', '--num_augmentations', type=int, default=1,
                         help='每張原圖、每種配方的版本數（預設 1）')
@@ -971,7 +1005,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
             if args.image_only_rotate <= 0:
                 parser.error('--image_only_rotate 的角度必須大於 0')
             if args.image_only_profile == 'connector':
-                parser.error('connector profile 不允許旋轉，請移除 --image_only_rotate')
+                parser.error('connector profile 不支援隨機旋轉，請移除 --image_only_rotate')
     else:
         labels_dir = args.labels_dir or images_dir
         for profile in args.augmentations:
@@ -999,7 +1033,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
             f'開啟（±{args.image_only_rotate}°）'
             if args.image_only_rotate is not None else '關閉'
         )
-        print(f'旋轉    ：{rotation_status}')
+        print(f'隨機旋轉：{rotation_status}')
         print(f'純影像 profile：{args.image_only_profile}')
         if args.augment_per_folder is not None:
             print(f'每資料夾擴增：{args.augment_per_folder} 張（輸出不含原圖）')
@@ -1026,6 +1060,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
                 rotate_limit=args.image_only_rotate,
                 image_only_profile=args.image_only_profile,
                 profiles=profiles['image_only'],
+                output_orientation=args.output_orientation,
             )
         elif args.total_count is not None:
             run_image_only_total_count(
@@ -1035,6 +1070,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
                 rotate_limit=args.image_only_rotate,
                 image_only_profile=args.image_only_profile,
                 profiles=profiles['image_only'],
+                output_orientation=args.output_orientation,
             )
         else:
             run_image_only(
@@ -1044,6 +1080,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
                 rotate_limit=args.image_only_rotate,
                 image_only_profile=args.image_only_profile,
                 profiles=profiles['image_only'],
+                output_orientation=args.output_orientation,
             )
     else:
         if not labels_dir.exists():
@@ -1060,6 +1097,7 @@ def main(argv: list[str] | None = None, *, image_only: bool = False):
             total_count=args.total_count,
             augment_per_class=args.augment_per_class,
             profiles=profiles['annotated'],
+            output_orientation=args.output_orientation,
         )
 
     print('=' * 60)

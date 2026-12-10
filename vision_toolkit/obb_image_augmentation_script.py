@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 from tqdm import tqdm
 
+from .augmentation_orientation import add_output_orientation_argument, needs_orientation_rotation
 from .augmentation_profiles import IMAGE_EXTENSIONS as VALID_IMAGE_EXTENSIONS
 from .augmentation_profiles import build_transforms, load_profiles
 from .yolo_obb_utils import (
@@ -117,6 +118,8 @@ def augment_obb(
     polygons: list,
     class_labels: list[int],
     pipeline: A.Compose,
+    *,
+    output_orientation: str = 'keep',
 ) -> tuple[np.ndarray, list, list[int]]:
     """先補邊容納越界 OBB，再同步擴增影像與角點，依輸出尺寸重新正規化。"""
     if len(polygons) != len(class_labels):
@@ -139,6 +142,9 @@ def augment_obb(
         (output_points < -1e-6) | (output_points > 1 + 1e-6)
     ):
         raise ValueError('擴增後 OBB 超出畫布，請使用可保留完整影像的變換')
+    if needs_orientation_rotation(output_width, output_height, output_orientation):
+        output_image = cv2.rotate(output_image, cv2.ROTATE_90_CLOCKWISE)
+        output_points = np.stack((1 - output_points[..., 1], output_points[..., 0]), axis=-1)
     return output_image, np.clip(output_points, 0, 1).tolist(), list(class_labels)
 
 
@@ -161,6 +167,7 @@ def run_augmentation(
     recursive: bool = False,
     *,
     profiles: dict | None = None,
+    output_orientation: str = 'keep',
 ) -> AugmentationSummary:
     """輸出標註同步擴增；缺少 TXT 視為背景，無效標註或影像會列警告。"""
     images_dir, labels_dir, output_dir = (
@@ -239,6 +246,7 @@ def run_augmentation(
                         raise FileExistsError(f'輸出已存在，請改用其他輸出目錄：{stem}')
                     aug_image, aug_polygons, aug_labels = augment_obb(
                         image_rgb, polygons, class_labels, pipeline,
+                        output_orientation=output_orientation,
                     )
                     if not cv2.imwrite(
                         str(image_output), cv2.cvtColor(aug_image, cv2.COLOR_RGB2BGR)
@@ -289,6 +297,7 @@ CVAT 負值或大於 1 的角點會自動補邊並同步平移，輸出座標介
     parser.add_argument('--recursive', action='store_true', help='遞迴掃描並保留相對子目錄')
     parser.add_argument('--seed', type=int, default=42, help='Albumentations 隨機種子（預設 42）')
     parser.add_argument('--config', type=Path, help='新增或覆寫擴增配方的 JSON 檔')
+    add_output_orientation_argument(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -323,6 +332,7 @@ CVAT 負值或大於 1 的角點會自動補邊並同步平移，輸出座標介
             seed=args.seed,
             recursive=args.recursive,
             profiles=profiles,
+            output_orientation=args.output_orientation,
         )
     except (ValueError, OSError) as error:
         parser.exit(1, f'錯誤：{error}\n')

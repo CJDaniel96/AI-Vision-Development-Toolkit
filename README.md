@@ -138,6 +138,19 @@ python main.py dataset filter --format cvat --cvat-xml ./annotations.xml -i ./im
 
 使用 `augment annotated` 處理 VOC、CVAT 或 YOLO 水平框。YOLO 水平框的 TXT 每行含類別 ID 與四個框參數。四角點標註使用 `augment obb`。純影像使用 `augment image-only`。
 
+#### 輸出方向
+
+三種擴增模式都可用 `--output_orientation` 指定成品方向。程式在擴增完成後比較每張影像的寬高，方向不符時順時針旋轉 90°，並同步更新標註座標與 XML 中的影像尺寸。正方形保持原樣。
+
+- `keep`（預設）保留擴增後的方向。
+- `portrait`（直向）將寬大於高的影像轉直。
+- `landscape`（橫向）將高大於寬的影像轉橫。
+
+```bash
+python main.py augment annotated -i ./images -l ./labels -o ./aug -a mixed --output_orientation portrait
+python main.py augment image-only -i ./images -o ./aug_landscape --output_orientation landscape
+```
+
 #### JSON 擴增配方
 
 內建配方在 [configs/augmentation_profiles.json](configs/augmentation_profiles.json)，包含 `smart_camera`、`hz_pde`、`hz_pde_traditional` 和 `connector`。可用 `--config` 載入專案配方。檔案只需填寫要新增或覆寫的配方。同名配方會替換整個步驟陣列。
@@ -198,7 +211,7 @@ python main.py augment image-only -i ./images -o ./image_aug --config ./project_
   ```
 
 `augment annotated`
-- **功能**: 支援 PASCAL VOC、YOLO 與 CVAT 標註同步擴增，也可使用保守的純影像擴增管道。`-n` 指定每張原圖的擴增版本數，`--total_count COUNT` 則直接指定整批要產生的擴增總數。`augment image-only` 預設不旋轉，需以 `--image_only_rotate [MAX_ANGLE]` 明確開啟。分類資料夾可用 `--augment_per_folder COUNT` 讓每個第一層子資料夾產生固定張數的擴增影像，輸出不保留原圖。標註資料則可用 `--augment_per_class COUNT` 做類別平衡擴增（詳見下方說明）。Connector 可用 `connector` profile，只模擬拍攝條件變化，不做旋轉、翻轉、透視或剪切，適合 pin row 位移與插錯 pin 檢測。
+- **功能**: 支援 PASCAL VOC、YOLO 與 CVAT 標註同步擴增，也可使用保守的純影像擴增管道。`-n` 指定每張原圖的擴增版本數，`--total_count COUNT` 則直接指定整批要產生的擴增總數。`augment image-only` 預設關閉隨機旋轉，可用 `--image_only_rotate [MAX_ANGLE]` 開啟。分類資料夾可用 `--augment_per_folder COUNT` 讓每個第一層子資料夾產生固定張數的擴增影像，輸出不保留原圖。標註資料則可用 `--augment_per_class COUNT` 做類別平衡擴增（詳見下方說明）。Connector 可用 `connector` profile，只模擬拍攝條件變化，不做旋轉、翻轉、透視或剪切，適合 pin row 位移與插錯 pin 檢測。
 - **類別平衡擴增 (`--augment_per_class`)**: 依標註內的類別名稱（VOC/CVAT 的 `<name>`、YOLO 的 class id）統計 bbox instance 數，反覆挑選最能補足目前缺口的原圖進行擴增，直到每個類別在輸出中都累積到指定的 instance 數。輸出只含擴增結果、不複製原圖，並會盡量把同一類別的擴增結果分散到不同原圖上（例如某類別只有 10 張原圖、要補到 100 個 instance，則每張各擴增 10 次）。由於一張影像常同時含多個類別，補足稀有類別時常見類別必然會超額，結束時會列出每個類別的「原始 / 輸出 / 目標」對照表。此選項適用於 `augment annotated`，且不能與 `-n` 或 `--total_count` 併用。
 - **使用範例**:
   ```bash

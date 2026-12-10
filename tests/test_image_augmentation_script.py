@@ -7,9 +7,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from main import main
 from vision_toolkit.image_augmentation_script import (
+    detect_and_load_annotations,
     make_transforms_resolver,
     run_annotated_augmentation,
+    save_cvat_annotations,
+    save_pascal_voc_annotations,
     score_source_against_deficits,
     select_balance_source,
 )
@@ -120,7 +124,63 @@ class MakeTransformsResolverTests(unittest.TestCase):
         self.assertIsNone(resolve('rotation'))
 
 
+class OutputOrientationTests(unittest.TestCase):
+    def test_rotates_voc_and_cvat_boxes_and_updates_xml_dimensions(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            source = Path(temporary_directory) / 'source'
+            source.mkdir()
+            output = Path(temporary_directory) / 'output'
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            image[4:16, 8:24] = 100
+            for name, save in (('voc', save_pascal_voc_annotations), ('cvat', save_cvat_annotations)):
+                cv2.imwrite(str(source / f'{name}.png'), image)
+                save(source / f'{name}.xml', [[8, 4, 24, 16]], ['part'], f'{name}.png', 64, 32)
+
+            self.assertEqual(main([
+                'augment', 'annotated', '-i', str(source), '-o', str(output),
+                '-a', 'horizontal_flip', '--output_orientation', 'portrait',
+            ]), 0)
+            for name in ('voc', 'cvat'):
+                with self.subTest(format=name):
+                    stem = f'{name}_horizontal_flip'
+                    image_path = output / 'images' / f'{stem}.png'
+                    labels_dir = output / 'labels'
+                    np.testing.assert_array_equal(cv2.imread(str(image_path)), np.rot90(image[:, ::-1], -1))
+                    boxes, labels, *_ = detect_and_load_annotations(image_path, labels_dir)
+                    self.assertEqual(boxes, [[16, 40, 28, 56]])
+                    self.assertEqual(labels, ['part'])
+                    root = ET.parse(labels_dir / f'{stem}.xml').getroot()
+                    if name == 'voc':
+                        dimensions = root.findtext('size/width'), root.findtext('size/height')
+                    else:
+                        dimensions = root.find('image').get('width'), root.find('image').get('height')
+                    self.assertEqual(dimensions, ('32', '64'))
+
+
 class AugmentPerClassTests(unittest.TestCase):
+    def test_yolo_class_balance_counts_integer_ids_with_portrait_output(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source, output = root / 'source', root / 'output'
+            source.mkdir()
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            cv2.imwrite(str(source / 'part.png'), image)
+            (source / 'part.txt').write_text('3 .25 .3125 .25 .375\n')
+
+            self.assertEqual(main([
+                'augment', 'annotated', '-i', str(source), '-o', str(output),
+                '-a', 'horizontal_flip', '--augment_per_class', '2',
+                '--output_orientation', 'portrait',
+            ]), 0)
+            images = list((output / 'images').glob('*.png'))
+            labels = list((output / 'labels').glob('*.txt'))
+            self.assertEqual(len(images), 2)
+            self.assertEqual(len(labels), 2)
+            for image_path in images:
+                self.assertEqual(cv2.imread(str(image_path)).shape[:2], (64, 32))
+            for label_path in labels:
+                self.assertEqual(label_path.read_text().split()[0], '3')
+
     def run_balance(self, samples: dict[str, list[str]], per_class_count: int):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
