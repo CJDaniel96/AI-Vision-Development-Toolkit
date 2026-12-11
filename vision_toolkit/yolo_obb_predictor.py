@@ -1,10 +1,11 @@
-"""批次執行 YOLO OBB 推論並輸出旋轉框圖片和 YOLO TXT。"""
+"""批次執行 YOLO OBB 推論並輸出原圖、YOLO TXT 和旋轉框預覽。"""
 
 from __future__ import annotations
 
 import argparse
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,28 +19,57 @@ if TYPE_CHECKING:
     from ultralytics.engine.results import Results
 
 
-def write_prediction(result: Results, image_path: Path, label_path: Path) -> None:
+@cache
+def find_label_font(codepoints: frozenset[int]) -> str | None:
+    """尋找涵蓋類別名稱所需字元的本機字型。"""
+    from matplotlib import font_manager
+    from matplotlib.ft2font import FT2Font
+
+    for font in sorted(font_manager.findSystemFonts()):
+        try:
+            if codepoints <= FT2Font(font).get_charmap().keys():
+                return font
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
+
+
+def write_prediction(result: Results, preview_path: Path, label_path: Path) -> None:
     if result.obb is None:
         raise ValueError('模型未回傳 OBB 結果')
+
+    from ultralytics.utils.plotting import Annotator
 
     image = result.orig_img
     height, width = image.shape[:2]
     boxes = result.obb.cpu().numpy()
     corners = boxes.xyxyxyxy / [width, height]
-    image, corners = pad_image_to_fit_obb(image, corners)
-    if corners:
+    class_ids = boxes.cls.astype(int).tolist()
+    if class_ids:
+        # 預覽補邊時只平移畫框用的角點，TXT 座標仍對應原圖。
+        image, preview_corners = pad_image_to_fit_obb(image, corners)
         height, width = image.shape[:2]
-        points = np.rint(np.asarray(corners) * [width, height]).astype(np.int32)
-        image = image.copy()
-        cv2.polylines(image, points, True, (0, 255, 0), 2, cv2.LINE_AA)
+        points = np.rint(np.asarray(preview_corners) * [width, height]).astype(int).tolist()
+        class_names = ''.join(result.names.values())
+        font = None
+        if not class_names.isascii():
+            font = find_label_font(frozenset(map(ord, class_names + ' 0123456789.')))
+        if font:
+            annotator = Annotator(image.copy(), pil=True, font=font)
+        else:
+            annotator = Annotator(image.copy(), example=result.names)
+        for polygon, class_id, confidence in zip(points, class_ids, boxes.conf, strict=True):
+            label = f'{result.names[class_id]} {confidence:.2f}'
+            annotator.box_label(polygon, label, color=(0, 255, 0))
+        image = annotator.result()
 
-    image_path.parent.mkdir(parents=True, exist_ok=True)
+    preview_path.parent.mkdir(parents=True, exist_ok=True)
     label_path.parent.mkdir(parents=True, exist_ok=True)
-    encoded, buffer = cv2.imencode(image_path.suffix.lower(), image)
+    encoded, buffer = cv2.imencode(preview_path.suffix.lower(), image)
     if not encoded:
-        raise OSError(f'無法儲存影像：{image_path.name}')
-    image_path.write_bytes(buffer.tobytes())
-    save_yolo_obb_annotations(label_path, corners, boxes.cls.astype(int).tolist())
+        raise OSError(f'無法儲存預覽：{preview_path.name}')
+    preview_path.write_bytes(buffer.tobytes())
+    save_yolo_obb_annotations(label_path, corners.tolist(), class_ids)
 
 
 def predict_folder(
@@ -78,7 +108,8 @@ def predict_folder(
         staging = Path(temporary) / 'predictions'
         for path in tqdm(image_paths, desc='OBB 推論'):
             try:
-                encoded = np.frombuffer((input_dir / path).read_bytes(), dtype=np.uint8)
+                original_bytes = (input_dir / path).read_bytes()
+                encoded = np.frombuffer(original_bytes, dtype=np.uint8)
                 image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
                 if image is None:
                     raise ValueError('影像解碼失敗')
@@ -87,7 +118,10 @@ def predict_folder(
                 continue
 
             result = model.predict(image, conf=confidence, device=device, verbose=False)[0]
-            write_prediction(result, staging / 'images' / path, staging / 'labels' / path.with_suffix('.txt'))
+            write_prediction(result, staging / 'predicts' / path, staging / 'labels' / path.with_suffix('.txt'))
+            original_path = staging / 'images' / path
+            original_path.parent.mkdir(parents=True, exist_ok=True)
+            original_path.write_bytes(original_bytes)
             processed += 1
 
         if not processed:
@@ -99,7 +133,7 @@ def predict_folder(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='main.py model predict-obb',
-        description='遞迴推論影像資料夾，輸出旋轉框圖片與 YOLO OBB 四角點 TXT',
+        description='遞迴推論影像資料夾，輸出原圖、YOLO OBB 四角點 TXT 與旋轉框預覽',
     )
     parser.add_argument('-i', '--input', type=Path, required=True, help='輸入影像資料夾')
     parser.add_argument('-o', '--output', type=Path, required=True, help='新的輸出資料夾')
