@@ -43,6 +43,7 @@ TOOL_GROUPS = {
     }),
     'model': ('模型推論、匯出與模組建置', {
         'predict-voc': ('yolo_pascal_voc_converter', '以 YOLO 推論產生 VOC 標註'),
+        'predict-obb': ('yolo_obb_predictor', '以 YOLO OBB 推論產生旋轉框圖片與四角點標註'),
         'export-tflite': ('pt2tflite', '匯出量化 TFLite 模型'),
         'create-pol-module': ('create_pol_module', '建立極性檢測模組'),
     }),

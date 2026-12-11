@@ -23,13 +23,13 @@ import yaml
 from tqdm import tqdm
 
 from .yolo_obb_utils import (
+    IMAGE_EXTENSIONS,
     load_yolo_obb_annotations,
     pad_image_to_fit_obb,
     save_yolo_obb_annotations,
 )
 
 
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'}
 SPLIT_NAMES = ('train', 'val', 'test')
 
 

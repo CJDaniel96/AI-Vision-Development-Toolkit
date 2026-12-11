@@ -1,4 +1,4 @@
-"""YOLO OBB 四角點標註的讀寫與越界補邊，供整理及擴增工具共用。"""
+"""YOLO OBB 四角點標註的讀寫與越界補邊。"""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 
+IMAGE_EXTENSIONS = frozenset({'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'})
 PADDING_FILL = (114, 114, 114)
 
 
@@ -51,7 +52,7 @@ def save_yolo_obb_annotations(
         label_file.writelines(lines)
 
 
-def pad_image_to_fit_obb(image: np.ndarray, polygons: list) -> tuple[np.ndarray, list]:
+def pad_image_to_fit_obb(image: np.ndarray, polygons: list | np.ndarray) -> tuple[np.ndarray, list]:
     """向外取整補邊並同步平移全部角點；回傳影像與重新正規化的四角點。"""
     height, width = image.shape[:2]
     if height <= 0 or width <= 0:

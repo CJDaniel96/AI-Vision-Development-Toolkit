@@ -27,7 +27,7 @@
 | `dataset` | 分割、抽樣、篩選、VOC 計數與合併、依產線檔名整理 |
 | `convert` | 轉換 VOC、CVAT 或 YOLO 標註，整理 OBB 或遮罩 |
 | `inspect` | 影像品質、AOI OCR、FOV 報表與框選介面 |
-| `model` | 以 YOLO 推論產生 VOC 標註、匯出 TFLite、建立極性模組 |
+| `model` | 以 YOLO 推論產生 VOC 或 OBB 標註、匯出 TFLite、建立極性模組 |
 | `report` | 影像網格、元件 JSON 轉 Excel |
 
 ```bash
@@ -75,6 +75,17 @@ python main.py convert voc-to-yolo --input ./voc_data --output ./yolo_dataset
 - **使用範例**:
   ```bash
   python main.py model predict-voc -i ./images_folder -o ./output -m yolov5s.pt
+  ```
+
+`model predict-obb`
+- **功能**: 使用訓練好的 YOLO OBB `.pt` 權重遞迴推論影像資料夾。支援 JPG、JPEG、PNG、BMP、TIFF 和 WebP。
+- **輸出**: `images/` 儲存畫有旋轉框的圖片，`labels/` 儲存同名 TXT。兩者都保留輸入的相對子目錄。每行為 `class_id x1 y1 x2 y2 x3 y3 x4 y4`，依輸出圖片的寬高正規化。無偵測時仍輸出圖片和空 TXT。
+- **邊界與錯誤處理**: 角點越界時，輸出圖片會補灰邊，標註同步平移以保留框的形狀與角度。請指定新的輸出路徑。同一子目錄內若有檔名相同、僅副檔名不同的影像，請先改名以避免標註重名。無法解碼的影像會列出警告並跳過，其餘結果照常輸出，命令會回傳非零狀態。
+- **使用範例**:
+
+  ```bash
+  python main.py model predict-obb -i ./images -o ./obb_predictions -m ./best.pt
+  python main.py model predict-obb -i ./images -o ./obb_cpu -m ./best.pt -c 0.4 --device cpu
   ```
 
 `convert cvat-to-yolo-seg`
